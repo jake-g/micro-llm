@@ -1,6 +1,7 @@
 [submodule "esp32-llm"]
 	path = esp32-llm
 	url = https://github.com/jake-g/esp32-llm.git
+	branch = sensor
 [submodule "llama2.c"]
 	path = third_party/llama2.c
 	url = https://github.com/karpathy/llama2.c

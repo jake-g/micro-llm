@@ -8,9 +8,9 @@ Project root for working with various forks and experiemnts for Micro LLM projec
 
 ### Layout
 
-- [`Makefile`](Makefile): ESP32-S3 TinyStories firmware and host workflows (`make build`, `make flash`, `make flash-tail`, `make tail`, `make reset-tail`, `make verify`, `make monitor`, `make host-run`, `make test`).
-- [`esp32-llm/`](esp32-llm/README.md): ESP32-S3 inference firmware (submodule, [jake-g/esp32-llm](https://github.com/jake-g/esp32-llm), edited here). Verify a plugged-in board with `make verify` (`esp32-llm/scripts/verify_board.py`).
-- [`scripts/serial_tail.py`](scripts/serial_tail.py): zero-dependency POSIX serial monitor (`make tail`) that streams colored ESP-IDF logs and tokens without resetting USB-Serial-JTAG.
+- [`Makefile`](Makefile): ESP32-S3 onboard die-temperature sensor TinyLLM workflow (`make flash`, `make flash-tail`, `make tail`, `make verify`, `make identify`, `make stream`, `RUN=s260k-l6-v6`). Switch back to `main` for the baseline TinyStories (`stories260K.bin`) firmware.
+- [`esp32-llm/`](esp32-llm/README.md): ESP32-S3 inference firmware (`sensor` branch), looping onboard die-temperature narrations from `data_sensor/` (`model.bin` + `selftest.txt`).
+- [`scripts/serial_tail.py`](scripts/serial_tail.py) and [`scripts/stream_board.py`](scripts/stream_board.py): zero-dependency POSIX serial monitor (`make tail`) and checkpoint fingerprinter (`make identify` / `make stream`).
 - [`tinyllm-training/`](tinyllm-training/README.md): generic installable Python package `tinyllm` (`pip install -e micro-llm/tinyllm-training`) that turns tidy time-series rows into prompt/target lines, trains `llama2.c` models on the PC GPU, and exports v0 `.bin` checkpoints for `esp32-llm`. Tasks and sources plug in through a registry; consumer projects own their tasks, data, runs, and result docs. Candidate model sizes and board fit are in its [Model Configs](tinyllm-training/README.md#model-configs).
 - [`tiny_llama_voice.ipynb`](tiny_llama_voice.ipynb): `llama2.c` plus `SAM` voice Colab notebook (see [SAM Voice Research](#sam-voice-research)).
 - [`third_party/llama2.c`](third_party/llama2.c/README.md) and [`third_party/SAM`](third_party/SAM/README.md): pinned upstream submodules, read-only. Consumer firmware may compile `third_party/SAM/src` directly.
