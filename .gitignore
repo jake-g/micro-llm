@@ -4,3 +4,7 @@
 reference/
 .DS_Store
 __pycache__/
+**/__pycache__/
+mcu_sensor/data/
+mcu_sensor/runs/
+mcu_sensor/.cache/

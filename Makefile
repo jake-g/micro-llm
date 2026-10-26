@@ -23,14 +23,18 @@ IDF_EXPORT := unset VIRTUAL_ENV PYTHONHOME PYTHONPATH IDF_PYTHON_ENV_PATH; \
   export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"; \
   source "$(IDF_SCRIPT)" >/dev/null 2>&1
 
-# Auto-detect native USB CDC TinyLLM port (/dev/cu.usbmodem* or /dev/ttyACM*);
-# never auto-select /dev/cu.usbserial-* (owned by external UART boards).
-DETECTED_PORT := $(shell ls /dev/cu.usbmodem* /dev/ttyACM* 2>/dev/null | head -n 1)
+# Auto-detect Espressif USB CDC/JTAG port (VID 0x303A = 12346), falling back
+# to /dev/cu.usbmodem* or /dev/ttyACM*; never touch /dev/cu.usbserial-*.
+ESPRESSIF_PORT := $(shell ioreg -r -c IOUSBHostDevice -l -w0 2>/dev/null | \
+  awk '/"idVendor" = 12346/{f=1} /"idVendor" = / && !/12346/{f=0} f && /"IOCalloutDevice"/{gsub(/.*= "|"/, ""); print; exit}')
+DETECTED_PORT := $(if $(ESPRESSIF_PORT),$(ESPRESSIF_PORT),$(shell ls /dev/cu.usbmodem* /dev/ttyACM* 2>/dev/null | head -n 1))
 PORT ?= $(if $(ESP32_LLM_PORT),$(ESP32_LLM_PORT),$(if $(DETECTED_PORT),$(DETECTED_PORT),/dev/cu.usbmodem1101))
 
-RUN ?= s260k-l6-v6
-SENSOR_PROMPT ?= T=38.4 RH=NA P=NA L=NA V=NA S=NA >
-SENSOR_STEPS ?= 64
+RUN ?= mcu-self-v2
+SENSOR_PROMPT ?= MCU T=39.5 DT=+0.2 CPU=4 RAM=172 PSRAM=541 RSSI=-52 APS=6 TPS=18.5 UP=120 >
+SENSOR_STEPS ?= 128
+MCU_PROJECT_DIR := $(CURDIR)/mcu_sensor
+TINYLLM_PY := tinyllm-training/.venv/bin/python
 
 MODEL ?= $(SENSOR_DATA_DIR)/model.bin
 TOK ?= $(SENSOR_DATA_DIR)/tokenizer.bin
@@ -40,13 +44,13 @@ TEMP ?= 0.0
 
 .PHONY: help port stage build flash flash-tail tail reset-tail log-tail \
   stream identify monitor flash-monitor verify size menuconfig clean \
-  host-run params test status
+  host-run dataset remote-train remote-status remote-fetch eval params test status
 
 help:
 	@printf "\n\033[1mmicro-llm Makefile [sensor branch]\033[0m (PORT=%s RUN=%s)\n\n" "$(PORT)" "$(RUN)"
-	@printf "\033[1mESP32-S3 Sensor TinyLLM Firmware ($(FW_DIR)/):\033[0m\n"
+	@printf "\033[1mESP32-S3 Self-Aware TinyLLM Firmware ($(FW_DIR)/):\033[0m\n"
 	@printf "  make stage          Stage $(RUN) model + golden selftest into $(SENSOR_DATA_DIR)/\n"
-	@printf "  make build          Stage $(RUN) and build esp32-llm sensor firmware\n"
+	@printf "  make build          Stage $(RUN) and build esp32-llm self-aware + RGB LED firmware\n"
 	@printf "  make flash          Stage $(RUN), build, and flash to $(PORT)\n"
 	@printf "  make flash-tail     Stage $(RUN), build, flash, and stream live serial output\n"
 	@printf "  make verify         Reset board and verify greedy golden self-test\n"
@@ -62,7 +66,12 @@ help:
 	@printf "  make monitor        Open interactive idf.py serial monitor on $(PORT)\n"
 	@printf "  make flash-monitor  Stage $(RUN), flash, and open idf.py monitor on $(PORT)\n"
 	@printf "  make port           Show detected native USB TinyLLM serial device\n\n"
-	@printf "\033[1mHost Inference, Training, Tests:\033[0m\n"
+	@printf "\033[1mHost Inference, Dataset, Remote GPU Training & Tests:\033[0m\n"
+	@printf "  make dataset        Build ESP32-S3 self-awareness dataset + tok512 shards\n"
+	@printf "  make remote-train   Sync mcu_sensor and launch GPU training (RUN=$(RUN))\n"
+	@printf "  make remote-status  Check remote GPU training status for RUN=$(RUN)\n"
+	@printf "  make remote-fetch   Fetch exported model.bin + tok512.bin from training PC\n"
+	@printf "  make eval           Evaluate $(RUN) on held-out test split with host run.c\n"
 	@printf "  make host-run       Run llama2.c on host (MODEL=... TOK=... PROMPT=...)\n"
 	@printf "  make params         Print tinyllm-training config parameter and byte sizes\n"
 	@printf "  make test           Run offline Python unit tests\n"
@@ -73,20 +82,22 @@ help:
 # ---------------------------------------------------------------------------
 
 stage: $(CACHE_DIR)/run
-	@CURRENT_RUN=$$(cat "$(CACHE_DIR)/staged_run" 2>/dev/null || true); \
-	if [ "$$CURRENT_RUN" = "$(RUN)" ] && \
+	@STAGE_KEY="$(RUN)|$(SENSOR_PROMPT)|$(SENSOR_STEPS)"; \
+	CURRENT_KEY=$$(cat "$(CACHE_DIR)/staged_run" 2>/dev/null || true); \
+	if [ "$$CURRENT_KEY" = "$$STAGE_KEY" ] && \
 	   [ -f "$(SENSOR_DATA_DIR)/model.bin" ] && \
 	   [ -f "$(SENSOR_DATA_DIR)/tokenizer.bin" ] && \
 	   [ -f "$(SENSOR_DATA_DIR)/selftest.txt" ]; then \
 	  exit 0; \
 	fi; \
 	EXPORT_DIR=""; \
-	for d in "tinyllm-training/runs/$(RUN)/export" \
+	for d in "mcu_sensor/runs/$(RUN)/export" \
+	         "tinyllm-training/runs/$(RUN)/export" \
 	         "tinyllm-training/remote_mirror/runs/$(RUN)/export"; do \
 	  if [ -f "$$d/model.bin" ]; then EXPORT_DIR="$$d"; break; fi; \
 	done; \
 	if [ -z "$$EXPORT_DIR" ]; then \
-	  echo "Run $(RUN) export not found under tinyllm-training/"; exit 1; \
+	  echo "Run $(RUN) export not found under mcu_sensor/runs/ or tinyllm-training/"; exit 1; \
 	fi; \
 	TOK_SRC=$$(ls "$$EXPORT_DIR"/tok*.bin "$$EXPORT_DIR"/tokenizer.bin 2>/dev/null | head -n 1); \
 	mkdir -p "$(SENSOR_DATA_DIR)" "$(CACHE_DIR)"; \
@@ -95,7 +106,7 @@ stage: $(CACHE_DIR)/run
 	GOLDEN=$$(./$(CACHE_DIR)/run "$(SENSOR_DATA_DIR)/model.bin" -z "$(SENSOR_DATA_DIR)/tokenizer.bin" \
 	  -t 0 -n $(SENSOR_STEPS) -i "$(SENSOR_PROMPT)" | head -n 1 | tr -d '\r'); \
 	printf "%s\n%s\n%s\n" "$(SENSOR_STEPS)" "$(SENSOR_PROMPT)" "$$GOLDEN" > "$(SENSOR_DATA_DIR)/selftest.txt"; \
-	printf "%s" "$(RUN)" > "$(CACHE_DIR)/staged_run"; \
+	printf "%s" "$$STAGE_KEY" > "$(CACHE_DIR)/staged_run"; \
 	echo "Staged Sensor model $(RUN) ($$EXPORT_DIR/model.bin) in $(SENSOR_DATA_DIR)/"
 
 build: stage
@@ -155,7 +166,7 @@ identify:
 	$(PYTHON) scripts/stream_board.py --port "$(PORT)" --baud $(BAUD) --reset --identify --quiet
 
 # ---------------------------------------------------------------------------
-# Host Inference, Training, Tests
+# Host Inference, Dataset, Remote GPU Training & Tests
 # ---------------------------------------------------------------------------
 
 $(CACHE_DIR)/run: third_party/llama2.c/run.c
@@ -165,12 +176,40 @@ $(CACHE_DIR)/run: third_party/llama2.c/run.c
 host-run: stage $(CACHE_DIR)/run
 	./$(CACHE_DIR)/run "$(MODEL)" -z "$(TOK)" -t $(TEMP) -n $(STEPS) -i "$(PROMPT)"
 
+dataset:
+	TINYLLM_PROJECT_DIR="$(MCU_PROJECT_DIR)" \
+	PYTHONPATH="$(CURDIR)/tinyllm-training:$(MCU_PROJECT_DIR)" \
+	  $(TINYLLM_PY) -m tinyllm.data.build_dataset --plugin mcu_self.plugin
+	TINYLLM_PROJECT_DIR="$(MCU_PROJECT_DIR)" \
+	PYTHONPATH="$(CURDIR)/tinyllm-training:$(MCU_PROJECT_DIR)" \
+	  $(TINYLLM_PY) -m tinyllm.train.tokenizer --vocab 512
+	TINYLLM_PROJECT_DIR="$(MCU_PROJECT_DIR)" \
+	PYTHONPATH="$(CURDIR)/tinyllm-training:$(MCU_PROJECT_DIR)" \
+	  $(TINYLLM_PY) -m tinyllm.train.pretokenize --vocab 512
+
+remote-train:
+	$(TINYLLM_PY) -m tinyllm.remote.remote --project "$(MCU_PROJECT_DIR)" sync
+	$(TINYLLM_PY) -m tinyllm.remote.remote --project "$(MCU_PROJECT_DIR)" train \
+	  --config s260k --run "$(RUN)" --set n_layers=6 --max-iters 7000
+
+remote-status:
+	$(TINYLLM_PY) -m tinyllm.remote.remote --project "$(MCU_PROJECT_DIR)" status --run "$(RUN)"
+
+remote-fetch:
+	$(TINYLLM_PY) -m tinyllm.remote.remote --project "$(MCU_PROJECT_DIR)" fetch --run "$(RUN)"
+
+eval:
+	TINYLLM_PROJECT_DIR="$(MCU_PROJECT_DIR)" \
+	PYTHONPATH="$(CURDIR)/tinyllm-training:$(MCU_PROJECT_DIR)" \
+	  $(TINYLLM_PY) -m tinyllm.eval.evaluate --run "$(RUN)" --split test --limit 240 --backend runc --plugin mcu_self.plugin
+
 params:
 	$(MAKE) -C tinyllm-training params
 
 test:
 	$(PYTHON) -m unittest discover -s scripts -p "test_*.py" -v
 	$(PYTHON) -m unittest discover -s $(FW_DIR)/scripts -p "test_*.py" -v
+	$(TINYLLM_PY) -m unittest discover -s mcu_sensor/tests -p "test_*.py" -v
 
 status:
 	@echo "Detected PORT: $(PORT)"
@@ -178,3 +217,4 @@ status:
 	@echo "Sensor data in $(SENSOR_DATA_DIR)/: $$(ls $(SENSOR_DATA_DIR) 2>/dev/null || echo empty)"
 	@git status -sb
 	@git submodule status
+
