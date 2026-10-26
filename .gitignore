@@ -1,4 +1,6 @@
 .vscode/
+*.code-workspace
+.cache/
 reference/
 .DS_Store
 __pycache__/
