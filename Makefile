@@ -30,8 +30,8 @@ ESPRESSIF_PORT := $(shell ioreg -r -c IOUSBHostDevice -l -w0 2>/dev/null | \
 DETECTED_PORT := $(if $(ESPRESSIF_PORT),$(ESPRESSIF_PORT),$(shell ls /dev/cu.usbmodem* /dev/ttyACM* 2>/dev/null | head -n 1))
 PORT ?= $(if $(ESP32_LLM_PORT),$(ESP32_LLM_PORT),$(if $(DETECTED_PORT),$(DETECTED_PORT),/dev/cu.usbmodem1101))
 
-RUN ?= mcu-self-v2
-SENSOR_PROMPT ?= MCU T=39.5 DT=+0.2 CPU=4 RAM=172 PSRAM=541 RSSI=-52 APS=6 TPS=18.5 UP=120 >
+RUN ?= mcu-self-v3
+SENSOR_PROMPT ?= MCU T=39.5 DT=+0.2 CPU=4 RAM=172 FRAG=18 PSRAM=541 RSSI=-52 APS=6 TPS=18.5 RST=USB UP=120 >
 SENSOR_STEPS ?= 128
 MCU_PROJECT_DIR := $(CURDIR)/mcu_sensor
 TINYLLM_PY := tinyllm-training/.venv/bin/python
@@ -82,15 +82,7 @@ help:
 # ---------------------------------------------------------------------------
 
 stage: $(CACHE_DIR)/run
-	@STAGE_KEY="$(RUN)|$(SENSOR_PROMPT)|$(SENSOR_STEPS)"; \
-	CURRENT_KEY=$$(cat "$(CACHE_DIR)/staged_run" 2>/dev/null || true); \
-	if [ "$$CURRENT_KEY" = "$$STAGE_KEY" ] && \
-	   [ -f "$(SENSOR_DATA_DIR)/model.bin" ] && \
-	   [ -f "$(SENSOR_DATA_DIR)/tokenizer.bin" ] && \
-	   [ -f "$(SENSOR_DATA_DIR)/selftest.txt" ]; then \
-	  exit 0; \
-	fi; \
-	EXPORT_DIR=""; \
+	@EXPORT_DIR=""; \
 	for d in "mcu_sensor/runs/$(RUN)/export" \
 	         "tinyllm-training/runs/$(RUN)/export" \
 	         "tinyllm-training/remote_mirror/runs/$(RUN)/export"; do \
@@ -98,6 +90,15 @@ stage: $(CACHE_DIR)/run
 	done; \
 	if [ -z "$$EXPORT_DIR" ]; then \
 	  echo "Run $(RUN) export not found under mcu_sensor/runs/ or tinyllm-training/"; exit 1; \
+	fi; \
+	MODEL_SUM=$$(cksum "$$EXPORT_DIR/model.bin" | awk '{print $$1 ":" $$2}'); \
+	STAGE_KEY="$(RUN)|$$MODEL_SUM|$(SENSOR_PROMPT)|$(SENSOR_STEPS)"; \
+	CURRENT_KEY=$$(cat "$(CACHE_DIR)/staged_run" 2>/dev/null || true); \
+	if [ "$$CURRENT_KEY" = "$$STAGE_KEY" ] && \
+	   [ -f "$(SENSOR_DATA_DIR)/model.bin" ] && \
+	   [ -f "$(SENSOR_DATA_DIR)/tokenizer.bin" ] && \
+	   [ -f "$(SENSOR_DATA_DIR)/selftest.txt" ]; then \
+	  exit 0; \
 	fi; \
 	TOK_SRC=$$(ls "$$EXPORT_DIR"/tok*.bin "$$EXPORT_DIR"/tokenizer.bin 2>/dev/null | head -n 1); \
 	mkdir -p "$(SENSOR_DATA_DIR)" "$(CACHE_DIR)"; \

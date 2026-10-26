@@ -8,11 +8,14 @@ from typing import List
 from mcu_self import generator
 from mcu_self import schema
 from tinyllm.data.tasks import anomaly_explain
+from tinyllm.data.tasks import base
 from tinyllm.data.tasks import registry
 from tinyllm.data.tasks.base import Example
 from tinyllm.data.tasks.base import register_target_fields
+from tinyllm.eval import metrics
 
 SOURCE_NAME = "mcu_self"
+HOLISTIC_MAX_CHARS = 160
 
 
 def load_examples(raw_dir: Path) -> List[Example]:
@@ -29,8 +32,10 @@ def load_examples(raw_dir: Path) -> List[Example]:
 
 
 def register() -> None:
-  """Registers 3-field target schemas and example loader with tinyllm."""
+  """Registers 2-field target schemas and holistic sentence cap with tinyllm."""
+  base.MAX_SENTENCE_CHARS = HOLISTIC_MAX_CHARS
+  metrics.MAX_SENTENCE_CHARS = HOLISTIC_MAX_CHARS
   anomaly_explain.exclude(sources=(generator.DATA_SOURCE,))
   for task in schema.ALL_TASKS:
-    register_target_fields(task, 3)
+    register_target_fields(task, 2)
   registry.register_example_source(SOURCE_NAME, load_examples)

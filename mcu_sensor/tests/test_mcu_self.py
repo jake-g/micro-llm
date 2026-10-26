@@ -20,18 +20,32 @@ from mcu_self import schema
 from tinyllm.data import build_dataset
 from tinyllm.data import split as split_mod
 from tinyllm.data.tasks.base import digits_outside_slots
+from tinyllm.data.tasks.base import fill_slots
 from tinyllm.data.tasks.base import sentence_ok
 # pylint: enable=wrong-import-position
 
+BANNED_JARGON = (
+    "(",
+    ")",
+    "SRAM",
+    "PSRAM",
+    "RSSI",
+    "dBm",
+    "APs",
+    "SIMD",
+    "WDT",
+    "tok/s",
+)
+
 
 class McuSelfTest(unittest.TestCase):
-  """Verifies compositional reasoning, zero-spread rules, and clean splits."""
+  """Verifies human-readable holistic reasoning, 2-field targets, and splits."""
 
   @classmethod
   def setUpClass(cls) -> None:
     plugin.register()
 
-  def test_worst_case_slots_fit_every_bucket(self) -> None:
+  def test_worst_case_slots_fit_every_bucket_and_avoid_jargon(self) -> None:
     expected = set(reasoner.all_expected_buckets())
     self.assertEqual(len(expected), 37)
     for task, sev, label in expected:
@@ -46,8 +60,15 @@ class McuSelfTest(unittest.TestCase):
       self.assertTrue(
           ok, msg=f"{(task, sev, label)} failed ({why}): {sentence!r}"
       )
+      filled = fill_slots(sentence, reasoner.WORST_CASE_SLOTS)
+      for term in BANNED_JARGON:
+        self.assertNotIn(
+            term,
+            filled,
+            msg=f"jargon {term!r} found in {(task, sev, label)}: {filled!r}",
+        )
 
-  def test_zero_spread_and_subthreshold_frag_reasoning(self) -> None:
+  def test_holistic_views_and_subthreshold_frag_reasoning(self) -> None:
     state = schema.ChipState(
         temp_c=41.5,
         dt_c=0.0,
@@ -73,6 +94,8 @@ class McuSelfTest(unittest.TestCase):
         schema.TASK_MEMORY, "ok", "heap_healthy", mem_slots
     )
     self.assertIn("{FRAG}%", mem_sent)
+    self.assertIn("{T}C", mem_sent)
+    self.assertNotIn("(", mem_sent)
 
   def test_generated_sample_passes_validation_and_leakage_checks(self) -> None:
     examples = generator.generate_examples(per_task=480, seed=42)
@@ -80,6 +103,11 @@ class McuSelfTest(unittest.TestCase):
     for ex in examples:
       reason = build_dataset.validate(ex)
       self.assertIsNone(reason, msg=f"{ex.task} rejected ({reason}): {ex.text}")
+      self.assertEqual(ex.target.count("|"), 1)
+      self.assertIn(",", ex.target)
+      filled_target = fill_slots(ex.target, ex.slots)
+      for term in BANNED_JARGON:
+        self.assertNotIn(term, filled_target)
     splits, purged = split_mod.split_examples(examples)
     dupes = split_mod.drop_cross_split_duplicates(splits)
     violations = split_mod.leakage_violations(splits)

@@ -58,6 +58,10 @@ class SerialTailFormatterTest(unittest.TestCase):
         fmt.feed("I (29) boot: ESP-IDF v6.1\r\n"),
         "I (29) boot: ESP-IDF v6.1\n",
     )
+    self.assertEqual(
+        fmt.feed('LLM_RESULT {"gen":1,"mode":"sensor"}\n'),
+        "",
+    )
 
 
 if __name__ == "__main__":

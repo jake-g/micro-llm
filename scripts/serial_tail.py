@@ -121,12 +121,19 @@ class StreamFormatter:
       if self._at_bol:
         if ch == "\n":
           if self._hold:
+            if self._hold.startswith("LLM_RESULT "):
+              self._hold = ""
+              continue
             out.append(format_line(self._hold, self._color))
             self._hold = ""
           out.append("\n")
           continue
         candidate = self._hold + ch
-        if self._color and self._matches_watch_prefix(candidate):
+        if (
+            self._color and self._matches_watch_prefix(candidate)
+        ) or "LLM_RESULT ".startswith(candidate) or candidate.startswith(
+            "LLM_RESULT "
+        ):
           self._hold = candidate
         else:
           out.append(candidate)

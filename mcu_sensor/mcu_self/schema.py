@@ -2,7 +2,9 @@
 
 Every prompt format mirrors the C `snprintf` calls in `chip_telemetry.c`
 character-for-character so host training, `run.c` verification, and on-device
-inference share identical token boundaries and numeric thresholds.
+inference share identical token boundaries and numeric thresholds. Each view
+carries the whole chip state so every generated response describes overall
+system health in natural human language.
 """
 
 from __future__ import annotations
@@ -37,11 +39,11 @@ class ChipState:
       dt_c: Temperature change across rolling window in Celsius.
       sd_c: Rolling standard deviation of die temperature in Celsius.
       cpu_pct: Background dual-core CPU utilization percentage (0..100).
-      ram_kb: Free internal SRAM in KiB.
-      min_kb: Minimum-ever free internal SRAM watermark in KiB.
+      ram_kb: Free internal RAM in KiB.
+      min_kb: Minimum-ever free internal RAM watermark in KiB.
       frag_pct: Internal heap fragmentation percentage (0..99).
-      psram_kb: Free external SPI PSRAM in KiB (0 when unavailable/faulted).
-      rssi_dbm: Strongest 2.4 GHz AP RSSI in dBm, or None when `aps == 0`.
+      psram_kb: Free external PSRAM in KiB (0 when unavailable/faulted).
+      rssi_dbm: Strongest 2.4 GHz Wi-Fi RSSI in dBm, or None when `aps == 0`.
       aps: Count of visible 2.4 GHz Wi-Fi access points.
       channel: Primary Wi-Fi channel of strongest AP (`0` when `aps == 0`).
       tps: Achieved LLM inference throughput in tokens per second.
@@ -67,86 +69,80 @@ class ChipState:
   up_s: int
 
 
-def render_status(state: ChipState) -> Tuple[str, Dict[str, str]]:
-  """Renders the holistic `MCU` prompt and slot table."""
+def _common_slots(state: ChipState) -> Dict[str, str]:
+  """Builds core whole-chip slots shared across all telemetry views."""
+  aps = max(0, state.aps)
   t_str = "NA" if state.temp_c is None else fmt(state.temp_c, 1)
   dt_str = "NA" if state.temp_c is None else fmt(state.dt_c, 1, signed=True)
-  rssi_str = (
-      "NA" if state.aps <= 0 or state.rssi_dbm is None else str(state.rssi_dbm)
-  )
-  slots = {
+  rssi_str = "NA" if aps == 0 or state.rssi_dbm is None else str(state.rssi_dbm)
+  return {
       "T": t_str,
       "DT": dt_str,
       "CPU": str(max(0, min(100, state.cpu_pct))),
       "RAM": str(state.ram_kb),
+      "FRAG": str(max(0, min(99, state.frag_pct))),
       "PSRAM": str(state.psram_kb),
       "RSSI": rssi_str,
-      "APS": str(max(0, state.aps)),
-      "TPS": fmt(state.tps, 1),
+      "APS": str(aps),
+      "RST": state.rst,
       "UP": str(max(0, state.up_s)),
   }
+
+
+def render_status(state: ChipState) -> Tuple[str, Dict[str, str]]:
+  """Renders the holistic `MCU` overview prompt and slot table."""
+  slots = _common_slots(state)
+  slots["TPS"] = fmt(state.tps, 1)
   prompt = (
       f"MCU T={slots['T']} DT={slots['DT']} CPU={slots['CPU']} "
-      f"RAM={slots['RAM']} PSRAM={slots['PSRAM']} RSSI={slots['RSSI']} "
-      f"APS={slots['APS']} TPS={slots['TPS']} UP={slots['UP']} >"
+      f"RAM={slots['RAM']} FRAG={slots['FRAG']} PSRAM={slots['PSRAM']} "
+      f"RSSI={slots['RSSI']} APS={slots['APS']} TPS={slots['TPS']} "
+      f"RST={slots['RST']} UP={slots['UP']} >"
   )
   return prompt, slots
 
 
 def render_thermal(state: ChipState) -> Tuple[str, Dict[str, str]]:
-  """Renders the `THERM` silicon thermal + CPU load prompt and slot table."""
-  t_str = "NA" if state.temp_c is None else fmt(state.temp_c, 1)
-  dt_str = "NA" if state.temp_c is None else fmt(state.dt_c, 1, signed=True)
-  sd_str = "NA" if state.temp_c is None else fmt(max(0.0, state.sd_c), 2)
-  slots = {
-      "T": t_str,
-      "DT": dt_str,
-      "SD": sd_str,
-      "CPU": str(max(0, min(100, state.cpu_pct))),
-      "TPS": fmt(state.tps, 1),
-      "TASKS": str(state.tasks),
-      "UP": str(max(0, state.up_s)),
-  }
+  """Renders the holistic `THERM` thermal and workload prompt and slot table."""
+  slots = _common_slots(state)
+  slots["SD"] = (
+      "NA" if state.temp_c is None else fmt(max(0.0, state.sd_c), 2)
+  )
+  slots["TPS"] = fmt(state.tps, 1)
+  slots["TASKS"] = str(state.tasks)
   prompt = (
       f"THERM T={slots['T']} DT={slots['DT']} SD={slots['SD']} "
-      f"CPU={slots['CPU']} TPS={slots['TPS']} TASKS={slots['TASKS']} "
+      f"CPU={slots['CPU']} RAM={slots['RAM']} FRAG={slots['FRAG']} "
+      f"APS={slots['APS']} TPS={slots['TPS']} TASKS={slots['TASKS']} "
       f"UP={slots['UP']} >"
   )
   return prompt, slots
 
 
 def render_memory(state: ChipState) -> Tuple[str, Dict[str, str]]:
-  """Renders the `MEM` internal SRAM and PSRAM prompt and slot table."""
-  slots = {
-      "RAM": str(state.ram_kb),
-      "MIN": str(state.min_kb),
-      "FRAG": str(max(0, min(99, state.frag_pct))),
-      "PSRAM": str(state.psram_kb),
-      "TASKS": str(state.tasks),
-      "UP": str(max(0, state.up_s)),
-  }
+  """Renders the holistic `MEM` memory and system state prompt."""
+  slots = _common_slots(state)
+  slots["MIN"] = str(state.min_kb)
+  slots["TASKS"] = str(state.tasks)
   prompt = (
-      f"MEM RAM={slots['RAM']} MIN={slots['MIN']} FRAG={slots['FRAG']} "
-      f"PSRAM={slots['PSRAM']} TASKS={slots['TASKS']} UP={slots['UP']} >"
+      f"MEM T={slots['T']} DT={slots['DT']} CPU={slots['CPU']} "
+      f"RAM={slots['RAM']} MIN={slots['MIN']} FRAG={slots['FRAG']} "
+      f"PSRAM={slots['PSRAM']} APS={slots['APS']} TASKS={slots['TASKS']} "
+      f"UP={slots['UP']} >"
   )
   return prompt, slots
 
 
 def render_radio(state: ChipState) -> Tuple[str, Dict[str, str]]:
-  """Renders the `RF` Wi-Fi scan and boot-reset prompt and slot table."""
+  """Renders the holistic `RF` wireless and uptime prompt."""
+  slots = _common_slots(state)
   aps = max(0, state.aps)
-  rssi_str = "NA" if aps == 0 or state.rssi_dbm is None else str(state.rssi_dbm)
-  ch_str = "0" if aps == 0 else str(state.channel)
-  slots = {
-      "RSSI": rssi_str,
-      "APS": str(aps),
-      "CH": ch_str,
-      "RST": state.rst,
-      "UP": str(max(0, state.up_s)),
-  }
+  slots["CH"] = "0" if aps == 0 else str(state.channel)
   prompt = (
-      f"RF RSSI={slots['RSSI']} APS={slots['APS']} CH={slots['CH']} "
-      f"RST={slots['RST']} UP={slots['UP']} >"
+      f"RF T={slots['T']} DT={slots['DT']} CPU={slots['CPU']} "
+      f"RAM={slots['RAM']} FRAG={slots['FRAG']} RSSI={slots['RSSI']} "
+      f"APS={slots['APS']} CH={slots['CH']} RST={slots['RST']} "
+      f"UP={slots['UP']} >"
   )
   return prompt, slots
 
